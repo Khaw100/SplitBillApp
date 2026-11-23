@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Aktifkan dengan: git config core.hooksPath .githooks
+# Commit ditolak kalau lint/types/check gagal. Jangan pakai --no-verify.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+RUFF="$(command -v ruff || echo "$HOME/.hermes/bin/uvx ruff@latest")"
+$RUFF check --quiet --no-cache api tools || {
+  echo "pre-commit: ruff gagal. Coba: $RUFF check --fix api tools"
+  exit 1
+}
+python3 tools/check.py || {
+  echo "pre-commit: check deterministik gagal (pesannya sudah menyebut perbaikan)."
+  exit 1
+}
+# Typecheck hanya kalau node_modules ada; kalau tidak, lewati dengan jelas.
+if [ -d web/node_modules ]; then
+  ( cd web && npx tsc --noEmit ) || {
+    echo "pre-commit: tsc gagal. Perbaiki type, bukan menambah @ts-ignore."
+    exit 1
+  }
+else
+  echo "pre-commit: web/node_modules tidak ada, typecheck dilewati"
+fi

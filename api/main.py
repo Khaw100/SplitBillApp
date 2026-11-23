@@ -461,8 +461,8 @@ async def parse_receipt(image: UploadFile = File(...), user: str = Depends(requi
     content = content.strip().removeprefix("```json").removeprefix("```").removesuffix("```")
     try:
         parsed = json.loads(content)
-    except json.JSONDecodeError:
-        raise HTTPException(status_code=502, detail="LLM returned invalid JSON")
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=502, detail="LLM returned invalid JSON") from exc
 
     if not parsed.get("is_receipt", True):
         raise HTTPException(status_code=422, detail="Image doesn't look like a receipt")
@@ -536,8 +536,8 @@ def validate_bill_body(body: dict) -> None:
         raise HTTPException(status_code=422, detail="Invalid assignments")
     try:
         total = float(body.get("total") or 0)
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=422, detail="Invalid total")
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid total") from exc
     if total <= 0:
         raise HTTPException(status_code=422, detail="Total must be greater than 0")
 
