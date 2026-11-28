@@ -15,6 +15,7 @@ import os
 import sqlite3
 import uuid
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -25,6 +26,7 @@ from itsdangerous import BadSignature, TimestampSigner
 DB_PATH = Path(os.environ.get("SB_DB", "/data/app.db"))
 DATA_DIR = DB_PATH.parent
 PROOF_DIR = DATA_DIR / "proofs"
+BACKUP_DIR = DATA_DIR / "backups"
 SECRET_KEY = os.environ.get("SECRET_KEY", "dev-insecure-change-me")
 COOKIE_NAME = "sb_session"
 HUB_BASE = os.environ.get("HUB_API_BASE", "http://127.0.0.1:8002/api/v1")
@@ -108,6 +110,25 @@ def get_db():
         conn.commit()
     finally:
         conn.close()
+
+
+def backup_db(tag: str = "auto", keep: int = 25) -> None:
+    """Snapshot the whole database before anything destructive.
+
+    A mistaken delete used to be unrecoverable; now every destructive call leaves
+    `data/backups/app-<ts>-<tag>.db` behind, and the oldest snapshots rotate out.
+    """
+    try:
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        dest = BACKUP_DIR / f"app-{stamp}-{tag}.db"
+        with get_db() as src, sqlite3.connect(dest) as out:
+            src.backup(out)
+        for old in sorted(BACKUP_DIR.glob("app-*.db"))[:-keep]:
+            old.unlink(missing_ok=True)
+    except Exception:
+        # Never block a user action because a backup failed.
+        pass
 
 
 # ── Settings (owner profile: name, phone, payment accounts) ───────────────────
@@ -596,6 +617,7 @@ async def update_bill(bill_id: str, request: Request, user: str = Depends(requir
 
 @app.delete("/bills/{bill_id}")
 async def delete_bill(bill_id: str, user: str = Depends(require_user)):
+    backup_db("delete-bill")
     with get_db() as db:
         cur = db.execute("DELETE FROM bills WHERE id=?", (bill_id,))
         if cur.rowcount == 0:
@@ -845,6 +867,106 @@ async def create_paylink(bill_id: str, participant: str, user: str = Depends(req
                 (token, bill_id, json.dumps(_bill_snapshot(d)), "pay", participant),
             )
     return {"token": token, "url": f"/pay/{token}"}
+
+
+@app.post("/bills/{bill_id}/joinlink")
+async def create_joinlink(bill_id: str, user: str = Depends(require_user)):
+    """One link for the whole group: everyone opens it and picks their own name."""
+    with get_db() as db:
+        row = db.execute("SELECT * FROM bills WHERE id=?", (bill_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Bill not found")
+        d = dict(row)
+        ex = db.execute(
+            "SELECT id FROM shares WHERE bill_id=? AND kind='join' ORDER BY created_at DESC LIMIT 1",
+            (bill_id,),
+        ).fetchone()
+        if ex:
+            token = ex["id"]
+        else:
+            token = uuid.uuid4().hex[:12]
+            db.execute(
+                "INSERT INTO shares (id,bill_id,snapshot_json,kind,participant) VALUES (?,?,?,?,?)",
+                (token, bill_id, json.dumps(_bill_snapshot(d)), "join", ""),
+            )
+    return {"token": token, "url": f"/j/{token}"}
+
+
+@app.get("/join/{token}")
+async def get_join(token: str):
+    """Group landing data: who is in the bill and what each owes. Never payment details."""
+    with get_db() as db:
+        share = db.execute("SELECT bill_id FROM shares WHERE id=? AND kind='join'", (token,)).fetchone()
+        bill = (
+            db.execute("SELECT * FROM bills WHERE id=?", (share["bill_id"],)).fetchone()
+            if share
+            else None
+        )
+        if not share or not bill:
+            raise HTTPException(status_code=404, detail="Link not found")
+        d = dict(bill)
+        pays = db.execute(
+            "SELECT participant,status FROM payments WHERE bill_id=? ORDER BY paid_at ASC",
+            (d["id"],),
+        ).fetchall()
+
+    participants = json.loads(d["participants_json"])
+    result, unclaimed = _bill_result(d)
+    totals = {p["name"]: p["total"] for p in result}
+    paid = {p["participant"] for p in pays if p["status"] == "approved"}
+    pending = {p["participant"] for p in pays if p["status"] == "pending"}
+    host = _host_of(d)
+    total = float(sum(totals.values()) + unclaimed)
+    return {
+        "title": d["title"],
+        "currency": d["currency"],
+        "total": total,
+        "host": {"name": host["name"], "is_owner": host["is_owner"]},
+        "participants": [
+            {
+                "name": p,
+                "chosen": p in totals,
+                "total": totals.get(p, 0),
+                "paid": p in paid,
+                "pending": p in pending,
+            }
+            for p in participants
+        ],
+    }
+
+
+@app.post("/join/{token}/pick")
+async def join_pick(token: str, request: Request):
+    """Claim a name from the group link and get that person's own checklist URL."""
+    body = await request.json()
+    name = (body.get("name") or "").strip()
+    with get_db() as db:
+        share = db.execute("SELECT bill_id FROM shares WHERE id=? AND kind='join'", (token,)).fetchone()
+        bill = (
+            db.execute("SELECT * FROM bills WHERE id=?", (share["bill_id"],)).fetchone()
+            if share
+            else None
+        )
+    if not share or not bill:
+        raise HTTPException(status_code=404, detail="Link not found")
+    d = dict(bill)
+    if name not in json.loads(d["participants_json"]):
+        raise HTTPException(status_code=404, detail="Not in this bill")
+    with get_db() as db:
+        ex = db.execute(
+            "SELECT id FROM shares WHERE bill_id=? AND kind='pay' AND participant=? "
+            "ORDER BY created_at DESC LIMIT 1",
+            (d["id"], name),
+        ).fetchone()
+        if ex:
+            pay_token = ex["id"]
+        else:
+            pay_token = uuid.uuid4().hex[:12]
+            db.execute(
+                "INSERT INTO shares (id,bill_id,snapshot_json,kind,participant) VALUES (?,?,?,?,?)",
+                (pay_token, d["id"], json.dumps(_bill_snapshot(d)), "pay", name),
+            )
+    return {"url": f"/pay/{pay_token}", "name": name}
 
 
 @app.get("/pay/{token}")

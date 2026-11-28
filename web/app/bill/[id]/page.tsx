@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { api, downloadCsv, fmtDate, fmtRp } from "@/lib/api";
-import { copyText, generalMessage, payMessage, waLink } from "@/lib/share";
+import { copyText, generalMessage, joinMessage, payMessage, waLink } from "@/lib/share";
 import { AppHeader, Avatar, Check, Copy, Download, Pencil, Share, Spinner, Trash, WhatsApp } from "@/lib/ui";
 
 const HUB_CONFIG_URL = "https://dashboard.rakhawiratama.com/projects/2";
@@ -24,6 +24,8 @@ export default function BillReport() {
   const [copied, setCopied] = useState<string | null>(null);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [busyShare, setBusyShare] = useState(false);
+  const [joinUrl, setJoinUrl] = useState<string | null>(null);
+  const [busyJoin, setBusyJoin] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [reviewing, setReviewing] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -155,6 +157,41 @@ export default function BillReport() {
       setError(e.message || "Couldn't create a share link");
     } finally {
       setBusyShare(false);
+    }
+  };
+
+  const groupMsg = (url: string) =>
+    joinMessage({ title: bill.title, total: grand, host, url });
+
+  const ensureJoin = async (): Promise<string> => {
+    if (joinUrl) return joinUrl;
+    const r = await api(`/bills/${id}/joinlink`, { method: "POST" });
+    const url = `${location.origin}${r.url}`;
+    setJoinUrl(url);
+    return url;
+  };
+
+  const copyGroup = async () => {
+    setBusyJoin(true);
+    setError(null);
+    try {
+      await copyOrFail(groupMsg(await ensureJoin()), "group");
+    } catch (e: any) {
+      setError(e.message || "Couldn't create the group link");
+    } finally {
+      setBusyJoin(false);
+    }
+  };
+
+  const openGroupWhatsApp = async () => {
+    setBusyJoin(true);
+    setError(null);
+    try {
+      window.open(waLink(groupMsg(await ensureJoin())), "_blank", "noopener");
+    } catch (e: any) {
+      setError(e.message || "Couldn't create the group link");
+    } finally {
+      setBusyJoin(false);
     }
   };
 
@@ -363,6 +400,39 @@ export default function BillReport() {
         {/* Sidebar on desktop; stacked on top on mobile */}
         <aside className="side-sticky mb-5 lg:mb-0">
           {hostCard}
+
+          <div className="card mb-3 p-3.5">
+            <div className="mb-1.5 flex items-center justify-between">
+              <p className="label">One link for everyone</p>
+              <span className="tag tag-accent">1 link</span>
+            </div>
+            <p className="text-[12px] leading-relaxed text-zinc-500">
+              Send this once. Everyone opens it, taps their name, then ticks what they ordered.
+            </p>
+            <div className="mt-2.5 flex gap-2">
+              <button onClick={copyGroup} disabled={busyJoin} className="btn btn-primary btn-sm flex-1">
+                {busyJoin ? (
+                  <Spinner size={15} />
+                ) : copied === "group" ? (
+                  <Check size={15} />
+                ) : (
+                  <Copy size={15} />
+                )}
+                {copied === "group" ? "Copied" : "Copy message"}
+              </button>
+              <button
+                onClick={openGroupWhatsApp}
+                disabled={busyJoin}
+                className="btn btn-ghost btn-sm !px-3"
+                aria-label="Send group link on WhatsApp"
+                title="Send on WhatsApp"
+              >
+                <WhatsApp size={15} />
+              </button>
+            </div>
+            {joinUrl && <p className="mt-2 truncate text-[11px] text-zinc-600">{joinUrl}</p>}
+          </div>
+
           {totals}
           {error && (
             <p className="rounded-xl border border-red-900/60 bg-red-950/30 px-3.5 py-2.5 text-[13px] text-red-300">
@@ -372,9 +442,9 @@ export default function BillReport() {
           <div className="hidden lg:block">{actions}</div>
           <div className="bottom-bar">
             <div className="bottom-bar-inner">
-              <button onClick={copyGeneral} disabled={busyShare} className="btn btn-primary btn-block">
-                {busyShare ? <Spinner size={16} /> : copied === "general" ? <Check size={16} /> : <Share size={16} />}
-                {copied === "general" ? "Summary copied" : "Copy summary + link"}
+              <button onClick={copyGroup} disabled={busyJoin} className="btn btn-primary btn-block">
+                {busyJoin ? <Spinner size={16} /> : copied === "group" ? <Check size={16} /> : <Share size={16} />}
+                {copied === "group" ? "Group link copied" : "Copy group link"}
               </button>
             </div>
           </div>

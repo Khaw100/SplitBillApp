@@ -74,3 +74,26 @@ export function generalMessage({
 export function waLink(text: string) {
   return `https://wa.me/?text=${encodeURIComponent(text)}`;
 }
+
+/** One message for the whole group: a single link everyone opens, then picks their name. */
+export function joinMessage({
+  title,
+  total,
+  host,
+  url,
+}: {
+  title: string;
+  total?: number;
+  host?: Host | null;
+  url: string;
+}) {
+  const rows: string[] = [`Split bill: ${title}`];
+  if (typeof total === "number" && total > 0) rows.push(`Total ${fmtRp(total)}`);
+  rows.push(
+    "",
+    "Everyone opens this one link, tap your name, tick what you ordered. Your total shows up automatically.",
+    url,
+  );
+  rows.push(...hostBlock(host));
+  return rows.join("\n");
+}
